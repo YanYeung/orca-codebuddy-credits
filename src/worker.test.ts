@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
-import { CREDITS_STORAGE_KEY, type CreditsData, type CreditsViewState } from './protocol'
+import { CHECK_IN_SCHEDULE_KEY, CHECK_IN_STORAGE_KEY, CREDITS_STORAGE_KEY, type CreditsData, type CreditsViewState } from './protocol'
 import * as main from './worker'
 
 const SECRET_TOKEN = 'cb-secret-access-token-abcdef1234567890'
@@ -103,6 +103,171 @@ function assertNoSecretLeak(payload: unknown): void {
   assert.ok(!text.includes(SECRET_TOKEN), 'accessToken leaked into output/storage/posts')
   assert.ok(!text.includes(REFRESH_TOKEN), 'refreshToken leaked into output/storage/posts')
 }
+
+test('draws a daytime check-in once per day and keeps its time across restarts', async () => {
+  let now = new Date(2027, 0, 16, 7, 30).getTime()
+  const firstTime = new Date(2027, 0, 16, 13, 30).getTime()
+  let draws = 0
+  const timers: Array<{ run: () => void; delay: number; cancelled: boolean }> = []
+  const requests: string[] = []
+  main.__setTestDeps({
+    now: () => now,
+    random: () => ++draws === 1 ? 0.5 : 0.25,
+    schedule: (run, delay) => {
+      const timer = { run, delay, cancelled: false }
+      timers.push(timer)
+      return () => { timer.cancelled = true }
+    },
+    readAuthFile: async () => authJson(),
+    fetchImpl: async (url, init) => {
+      const route = new URL(url).pathname
+      requests.push(route)
+      if (route.endsWith('checkin-activity-status')) {
+        assert.equal(init?.body, '{}')
+        assert.equal(init.redirect, 'error')
+        return jsonResponse({ code: 0, data: { active: true, today_checked_in: false } })
+      }
+      if (route.endsWith('daily-checkin')) return jsonResponse({ code: 0, data: { credit: 100 } })
+      return jsonResponse(makeBody(standardAccounts()))
+    }
+  })
+  const settings = { autoDailyCheckIn: true }
+  const host = mockHost({ settings })
+  activeWorker = await mountWorker(main, { host })
+  const first = await activeWorker.request('credits.get')
+  assert.ok(first.checkIn?.message.includes('13:30'))
+  assert.equal(host.data().storage[CHECK_IN_SCHEDULE_KEY], firstTime)
+  assert.equal(timers[0].delay, firstTime - now)
+  await activeWorker.request('credits.refresh')
+  assert.ok(requests.every((route) => route.endsWith('get-user-resource')))
+
+  await activeWorker.deactivate()
+  assert.equal(timers[0].cancelled, true)
+  now = new Date(2027, 0, 16, 10).getTime()
+  activeWorker = await mountWorker(main, { host })
+  assert.ok((await activeWorker.request('credits.get')).checkIn?.message.includes('13:30'))
+  assert.equal(draws, 1)
+  assert.equal(timers[1].delay, firstTime - now)
+
+  const beforeFirstCheckIn = requests.length
+  now = firstTime
+  timers[1].run()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal((await activeWorker.request('credits.get')).checkIn?.message, '今日已签到，领取 100 积分')
+  assert.deepEqual(requests.slice(beforeFirstCheckIn), [
+    '/v2/billing/meter/checkin-activity-status',
+    '/v2/billing/meter/daily-checkin',
+    '/v2/billing/meter/get-user-resource'
+  ])
+  await Promise.all([activeWorker.request('credits.refresh'), activeWorker.request('credits.refresh')])
+  assert.equal(requests.filter((route) => route.endsWith('daily-checkin')).length, 1)
+  assertNoSecretLeak({ storage: host.data().storage, posts: activeWorker.posts })
+
+  await activeWorker.deactivate()
+  activeWorker = await mountWorker(main, { host })
+  assert.equal((await activeWorker.request('credits.get')).checkIn?.tone, 'success')
+
+  now = new Date(2027, 0, 17, 9).getTime()
+  timers.at(-1)!.run()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(draws, 2)
+  assert.equal(timers.at(-1)!.delay, (2 * 60 + 15) * 60_000)
+  assert.equal(requests.filter((route) => route.endsWith('daily-checkin')).length, 1)
+  now = new Date(2027, 0, 17, 11, 15).getTime()
+  timers.at(-1)!.run()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(requests.filter((route) => route.endsWith('daily-checkin')).length, 2)
+})
+
+test('skips a scheduled claim when Orca wakes after working hours', async () => {
+  let now = new Date(2027, 0, 16, 8).getTime()
+  let runTimer: () => void = () => { throw new Error('expected a timer') }
+  const scheduledAt = new Date(2027, 0, 16, 10).getTime()
+  const requests: string[] = []
+  main.__setTestDeps({
+    now: () => now,
+    random: () => 0.5,
+    schedule: (run) => {
+      runTimer = run
+      return () => undefined
+    },
+    readAuthFile: async () => authJson(),
+    fetchImpl: async (url) => {
+      requests.push(url)
+      return jsonResponse(makeBody(standardAccounts()))
+    }
+  })
+  const host = mockHost({
+    settings: { autoDailyCheckIn: true },
+    storage: { [CHECK_IN_SCHEDULE_KEY]: scheduledAt }
+  })
+  activeWorker = await mountWorker(main, { host })
+  await activeWorker.request('credits.get')
+  now = new Date(2027, 0, 16, 18).getTime()
+  runTimer()
+  const state = await activeWorker.request('credits.refresh')
+  assert.ok(state.checkIn?.message.includes('2027-01-17 13:30'))
+  assert.ok(requests.every((route) => route.endsWith('get-user-resource')))
+})
+
+test('does not claim on rejected or unknown status and does not treat every 10001 as already signed', async () => {
+  const statusReplies = [
+    () => jsonResponse({ error: 'invalid_token' }, 401),
+    () => jsonResponse({ code: 0, data: {} }),
+    () => jsonResponse({ code: 0, data: { today_checked_in: false } }),
+    () => jsonResponse({ code: 0, data: { today_checked_in: true } })
+  ]
+  let claims = 0
+  const noon = new Date(2027, 0, 16, 12).getTime()
+  main.__setTestDeps({
+    now: () => noon,
+    readAuthFile: async () => authJson(),
+    fetchImpl: async (url) => {
+      if (url.endsWith('checkin-activity-status')) return statusReplies.shift()!()
+      if (url.endsWith('daily-checkin')) {
+        claims++
+        return jsonResponse({ code: 10001, msg: '企业账号不支持该操作' }, 400)
+      }
+      return jsonResponse(makeBody(standardAccounts()))
+    }
+  })
+  const host = mockHost({
+    settings: { autoDailyCheckIn: true },
+    storage: { [CHECK_IN_SCHEDULE_KEY]: noon }
+  })
+  activeWorker = await mountWorker(main, { host })
+  const initial = await activeWorker.request('credits.get')
+  assert.ok(initial.checkIn?.message.includes('HTTP 401'))
+  assert.ok(initial.data)
+  assert.equal((await activeWorker.request('credits.refresh')).checkIn?.message, '签到状态无法确认')
+  assert.equal(claims, 0)
+  assert.equal((await activeWorker.request('credits.refresh')).checkIn?.tone, 'warning')
+  assert.equal(host.data().storage[CHECK_IN_STORAGE_KEY], undefined)
+  assert.equal((await activeWorker.request('credits.refresh')).checkIn?.message, '今日已签到')
+  assert.equal(claims, 1)
+})
+
+test('rejects encrypted login files and keeps tokens away from unrecognized check-in endpoints', async () => {
+  const credentials = JSON.parse(authJson())
+  credentials.auth.endpoint = 'https://www.codebuddy.cn@outside.example'
+  const requests: string[] = []
+  main.__setTestDeps({
+    readAuthFile: async () => JSON.stringify(credentials),
+    fetchImpl: async (url) => {
+      requests.push(url)
+      return jsonResponse(makeBody(standardAccounts()))
+    }
+  })
+  activeWorker = await mountWorker(main, { host: mockHost({ settings: { autoDailyCheckIn: true } }) })
+  const state = await activeWorker.request('credits.get')
+  assert.equal(state.checkIn?.tone, 'warning')
+  assert.deepEqual(requests, ['https://www.codebuddy.cn/v2/billing/meter/get-user-resource'])
+
+  credentials.auth.accessToken = { $wbEncrypted: 1 }
+  const encrypted = await activeWorker.request('credits.refresh')
+  assert.ok(encrypted.error?.message.includes('加密凭据'))
+  assert.equal(requests.length, 1)
+})
 
 test('parses multi-pack sum, expiry sorting and updates neutral status bar without leaking tokens', async () => {
   const requests: Array<{ url: string; init?: RequestInit }> = []
@@ -378,7 +543,6 @@ test('agent.status.changed respects 120s cooldown, agent kind and autoRefreshOnA
 
 test('single-flight deduplicates concurrent manual refreshes', async () => {
   let calls = 0
-  let releaseNext: (() => void) | null = null
   let gate: Promise<void> = Promise.resolve()
 
   main.__setTestDeps({
@@ -396,6 +560,7 @@ test('single-flight deduplicates concurrent manual refreshes', async () => {
   await worker.request('credits.get')
   assert.equal(calls, 1)
 
+  let releaseNext!: () => void
   gate = new Promise<void>((resolve) => {
     releaseNext = resolve
   })
@@ -403,10 +568,10 @@ test('single-flight deduplicates concurrent manual refreshes', async () => {
   const p1 = worker.request('credits.refresh')
   const p2 = worker.request('credits.refresh')
   const p3 = worker.command('codebuddy-credits.refresh')
-  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setTimeout(resolve, 0))
 
   assert.equal(calls, 2, 'concurrent refreshes must share one in-flight fetch')
-  releaseNext?.()
+  releaseNext()
   await Promise.all([p1, p2, p3])
   assert.equal(calls, 2)
   assert.deepEqual(worker.refusals, [])

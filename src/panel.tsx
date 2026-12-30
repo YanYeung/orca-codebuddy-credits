@@ -70,7 +70,7 @@ export default function Panel() {
   const localBusy = read(localBusyAtom)
   const localError = read(localErrorAtom)
   const refreshing = localBusy || state.refreshing
-  const { data, error, thresholds } = state
+  const { data, error, thresholds, checkIn } = state
 
   const usedPercent = data ? Math.round(data.usedRatio * 100) : 0
   const remainTone =
@@ -108,6 +108,12 @@ export default function Panel() {
           {refreshing ? '刷新中…' : '立即刷新'}
         </Button>
       </Row>
+
+      {checkIn ? (
+        <Callout title="每日签到" tone={checkIn.tone}>
+          <Text>{checkIn.message}</Text>
+        </Callout>
+      ) : null}
 
       {localError !== null ? (
         <Callout tone="danger" icon="error" title="连接异常">

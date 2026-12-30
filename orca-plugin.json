@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "codebuddy-credits",
   "name": "CodeBuddy 积分",
-  "version": "0.1.0",
-  "description": "在 Orca 状态栏与侧边栏实时展示本机 CodeBuddy 账号剩余积分与资源包到期明细。",
+  "version": "0.2.0",
+  "description": "在 Orca 状态栏与侧边栏查看 CodeBuddy 剩余积分、资源包到期明细和每日签到状态。",
   "engines": {
     "orca": ">=1.4.300"
   },
@@ -75,6 +75,13 @@
         "description": "仅在 CodeBuddy agent 回到空闲且距上次刷新超过 120 秒时自动刷新",
         "type": "boolean",
         "default": true
+      },
+      {
+        "key": "autoDailyCheckIn",
+        "title": "每日自动签到",
+        "description": "Orca 运行时每天在本地时间 09:00 至 18:00 随机安排签到。第三方自动化领取可能受到活动规则限制。",
+        "type": "boolean",
+        "default": false
       }
     ]
   }

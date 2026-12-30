@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineCheck } from 'orca/testing'
-import { CREDITS_STORAGE_KEY, type CreditsData } from './protocol'
+import { CHECK_IN_SCHEDULE_KEY, CREDITS_STORAGE_KEY, type CreditsData } from './protocol'
 import { __setTestDeps } from './worker'
 
 // plugin check 在同一 Node 进程中先加载本 fixture 再挂载 worker，因此可通过 __setTestDeps 注入离线 fetch。
@@ -18,7 +18,7 @@ process.once('exit', () => {
 const HIGH_TOKEN = 'check-dummy-high-token'
 const LOW_TOKEN = 'check-dummy-low-token'
 const EXPIRED_TOKEN = 'check-dummy-expired-token'
-const NOW = Date.now()
+const NOW = new Date().setHours(12, 0, 0, 0)
 const DAY = 86_400_000
 
 function writeAuth(name: string, token: string): string {
@@ -60,12 +60,19 @@ const accountsByToken: Record<string, Array<Record<string, unknown>>> = {
 }
 
 __setTestDeps({
+  now: () => NOW,
   fetchImpl: async (_url, init) => {
     const headers = (init?.headers ?? {}) as Record<string, string>
     const authHeader = headers.Authorization ?? ''
     const token = authHeader.replace(/^Bearer\s+/i, '')
     if (token === EXPIRED_TOKEN) {
       return new Response('Unauthorized', { status: 401 })
+    }
+    if (_url.endsWith('checkin-activity-status')) {
+      return Response.json({ code: 0, data: { today_checked_in: false } })
+    }
+    if (_url.endsWith('daily-checkin')) {
+      return Response.json({ code: 0, data: { credit: 100 } })
     }
     const accounts = accountsByToken[token]
     if (!accounts) {
@@ -107,6 +114,10 @@ const cachedForAuthExpired: CreditsData = {
 export default defineCheck({
   loaded: {
     settings: { authFilePath: highAuth }
+  },
+  checkedIn: {
+    settings: { authFilePath: highAuth, autoDailyCheckIn: true },
+    storage: { [CHECK_IN_SCHEDULE_KEY]: NOW }
   },
   lowCredits: {
     settings: { authFilePath: lowAuth }
