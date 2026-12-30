@@ -139,7 +139,8 @@ test('draws a daytime check-in once per day and keeps its time across restarts',
   assert.equal(host.data().storage[CHECK_IN_SCHEDULE_KEY], firstTime)
   assert.equal(timers[0].delay, firstTime - now)
   await activeWorker.request('credits.refresh')
-  assert.ok(requests.every((route) => route.endsWith('get-user-resource')))
+  assert.ok(requests.includes('/v2/billing/meter/checkin-activity-status'))
+  assert.ok(!requests.some((route) => route.endsWith('daily-checkin')))
 
   await activeWorker.deactivate()
   assert.equal(timers[0].cancelled, true)
@@ -194,6 +195,7 @@ test('skips a scheduled claim when Orca wakes after working hours', async () => 
     readAuthFile: async () => authJson(),
     fetchImpl: async (url) => {
       requests.push(url)
+      if (url.endsWith('checkin-activity-status')) return jsonResponse({ today_checked_in: false })
       return jsonResponse(makeBody(standardAccounts()))
     }
   })
@@ -207,7 +209,34 @@ test('skips a scheduled claim when Orca wakes after working hours', async () => 
   runTimer()
   const state = await activeWorker.request('credits.refresh')
   assert.ok(state.checkIn?.message.includes('2027-01-17 13:30'))
-  assert.ok(requests.every((route) => route.endsWith('get-user-resource')))
+  assert.ok(!requests.some((route) => route.endsWith('daily-checkin')))
+})
+
+test('shows the server check-in status when automatic claiming is off and refreshes it on a new day', async () => {
+  let now = new Date(2027, 0, 16, 12).getTime()
+  let todayCheckedIn = false
+  const requests: string[] = []
+  main.__setTestDeps({
+    now: () => now,
+    readAuthFile: async () => authJson(),
+    fetchImpl: async (url) => {
+      requests.push(new URL(url).pathname)
+      if (url.endsWith('checkin-activity-status')) return jsonResponse({ data: { today_checked_in: todayCheckedIn } })
+      return jsonResponse(makeBody(standardAccounts()))
+    }
+  })
+  activeWorker = await mountWorker(main)
+  assert.equal((await activeWorker.request('credits.get')).checkIn?.message, '今日尚未签到。自动签到已关闭')
+
+  todayCheckedIn = true
+  assert.equal((await activeWorker.request('credits.refresh')).checkIn?.message, '今日已签到')
+  assert.ok(activeWorker.host.data().storage[CHECK_IN_STORAGE_KEY])
+
+  now = new Date(2027, 0, 17, 12).getTime()
+  todayCheckedIn = false
+  assert.equal((await activeWorker.request('credits.get')).checkIn?.message, '今日尚未签到。自动签到已关闭')
+  assert.equal(requests.filter((route) => route.endsWith('checkin-activity-status')).length, 3)
+  assert.ok(!requests.some((route) => route.endsWith('daily-checkin')))
 })
 
 test('does not claim on rejected or unknown status and does not treat every 10001 as already signed', async () => {
@@ -296,11 +325,12 @@ test('parses multi-pack sum, expiry sorting and updates neutral status bar witho
   assert.equal(state.data.nextExpiryName, '活动赠送包')
   assert.equal(state.data.nextExpiryAt, T_NOW + 3 * DAY)
 
-  assert.equal(requests.length, 1)
-  assert.equal(requests[0].url, 'https://www.codebuddy.cn/v2/billing/meter/get-user-resource')
-  assert.equal(requests[0].init?.method, 'POST')
-  assert.deepEqual(JSON.parse(String(requests[0].init?.body)), { PageNumber: 1, PageSize: 100 })
-  const headers = requests[0].init?.headers as Record<string, string>
+  assert.equal(requests.length, 2)
+  const balance = requests.find((request) => request.url.endsWith('get-user-resource'))
+  assert.equal(balance?.url, 'https://www.codebuddy.cn/v2/billing/meter/get-user-resource')
+  assert.equal(balance?.init?.method, 'POST')
+  assert.deepEqual(JSON.parse(String(balance?.init?.body)), { PageNumber: 1, PageSize: 100 })
+  const headers = balance?.init?.headers as Record<string, string>
   assert.equal(headers.Authorization, `Bearer ${SECRET_TOKEN}`)
   assert.equal(headers['X-User-Id'], 'test-uid-001')
   assert.equal(headers['X-Domain'], 'www.codebuddy.cn')
@@ -443,7 +473,7 @@ test('degrades to CB 需重登 on HTTP 401 without refreshing token', async () =
   assert.equal(state.error?.kind, 'auth_expired')
   assert.equal(lastStatusBar(worker.host).text, 'CB 需重登')
   assert.equal(lastStatusBar(worker.host).tone, 'danger')
-  assert.equal(hitCount, 1)
+  assert.equal(hitCount, 2)
   assertNoSecretLeak({ storage: worker.host.data().storage, posts: worker.posts, logs: worker.logs, state })
   assert.deepEqual(worker.refusals, [])
 })
@@ -480,8 +510,8 @@ test('agent.status.changed respects 120s cooldown, agent kind and autoRefreshOnA
   main.__setTestDeps({
     now: () => fakeNow,
     readAuthFile: async () => authJson(),
-    fetchImpl: async () => {
-      calls++
+    fetchImpl: async (url) => {
+      if (url.endsWith('get-user-resource')) calls++
       return jsonResponse(makeBody(standardAccounts()))
     }
   })
@@ -525,8 +555,8 @@ test('agent.status.changed respects 120s cooldown, agent kind and autoRefreshOnA
   main.__setTestDeps({
     now: () => fakeNow + 500_000,
     readAuthFile: async () => authJson(),
-    fetchImpl: async () => {
-      calls++
+    fetchImpl: async (url) => {
+      if (url.endsWith('get-user-resource')) calls++
       return jsonResponse(makeBody(standardAccounts()))
     }
   })
@@ -558,7 +588,7 @@ test('single-flight deduplicates concurrent manual refreshes', async () => {
   const worker = await mountWorker(main)
   activeWorker = worker
   await worker.request('credits.get')
-  assert.equal(calls, 1)
+  assert.equal(calls, 2)
 
   let releaseNext!: () => void
   gate = new Promise<void>((resolve) => {
@@ -570,9 +600,9 @@ test('single-flight deduplicates concurrent manual refreshes', async () => {
   const p3 = worker.command('codebuddy-credits.refresh')
   await new Promise((resolve) => setTimeout(resolve, 0))
 
-  assert.equal(calls, 2, 'concurrent refreshes must share one in-flight fetch')
+  assert.equal(calls, 3, 'concurrent refreshes must share one in-flight status request')
   releaseNext()
   await Promise.all([p1, p2, p3])
-  assert.equal(calls, 2)
+  assert.equal(calls, 4)
   assert.deepEqual(worker.refusals, [])
 })

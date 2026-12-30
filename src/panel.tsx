@@ -71,6 +71,13 @@ export default function Panel() {
   const localError = read(localErrorAtom)
   const refreshing = localBusy || state.refreshing
   const { data, error, thresholds, checkIn } = state
+  const checkInMessage = checkIn?.message ?? (
+    error?.kind === 'not_signed_in' || error?.kind === 'auth_expired'
+      ? '登录 CodeBuddy 后可查询今日签到状态'
+      : refreshing || (!data && !error && !localError)
+        ? '正在查询今日签到状态…'
+        : '今日签到状态未能确认，请点击「立即刷新」'
+  )
 
   const usedPercent = data ? Math.round(data.usedRatio * 100) : 0
   const remainTone =
@@ -102,18 +109,16 @@ export default function Panel() {
           size="sm"
           icon="refresh"
           disabled={refreshing}
-          tooltip="立即查询最新剩余积分"
+          tooltip="查询最新积分和签到状态"
           onPress={onRefreshPress}
         >
           {refreshing ? '刷新中…' : '立即刷新'}
         </Button>
       </Row>
 
-      {checkIn ? (
-        <Callout title="每日签到" tone={checkIn.tone}>
-          <Text>{checkIn.message}</Text>
-        </Callout>
-      ) : null}
+      <Callout title="每日签到" tone={checkIn?.tone ?? (error || localError ? 'warning' : 'neutral')}>
+        <Text>{checkInMessage}</Text>
+      </Callout>
 
       {localError !== null ? (
         <Callout tone="danger" icon="error" title="连接异常">

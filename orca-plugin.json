@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "codebuddy-credits",
   "name": "CodeBuddy 积分",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "在 Orca 状态栏与侧边栏查看 CodeBuddy 剩余积分、资源包到期明细和每日签到状态。",
   "engines": {
     "orca": ">=1.4.300"
