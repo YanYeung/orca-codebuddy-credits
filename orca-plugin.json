@@ -1,0 +1,81 @@
+{
+  "manifestVersion": 2,
+  "id": "codebuddy-credits",
+  "name": "CodeBuddy 积分",
+  "version": "0.1.0",
+  "description": "在 Orca 状态栏与侧边栏实时展示本机 CodeBuddy 账号剩余积分与资源包到期明细。",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "agent:read" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "credits-panel",
+        "title": "CodeBuddy 积分",
+        "icon": "zap",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "codebuddy-credits.refresh",
+        "title": "刷新 CodeBuddy 剩余积分"
+      }
+    ],
+    "events": [
+      { "on": "agent.status.changed" }
+    ],
+    "statusBarItems": [
+      {
+        "id": "credits",
+        "alignment": "left",
+        "icon": "zap",
+        "text": "CB --",
+        "tone": "neutral",
+        "tooltip": "CodeBuddy 剩余积分（点击刷新）",
+        "command": "codebuddy-credits.refresh"
+      }
+    ],
+    "settings": [
+      {
+        "key": "authFilePath",
+        "title": "CodeBuddy 凭证文件路径",
+        "description": "留空自动读取 %LOCALAPPDATA%\\CodeBuddyExtension\\Data\\Public\\auth\\Tencent-Cloud.coding-copilot.info",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "lowCreditThreshold",
+        "title": "低积分警告阈值",
+        "description": "剩余积分低于此值时状态栏显示警告色",
+        "type": "number",
+        "default": 500,
+        "minimum": 0
+      },
+      {
+        "key": "criticalCreditThreshold",
+        "title": "极低积分阈值",
+        "description": "剩余积分低于此值时状态栏显示危险色",
+        "type": "number",
+        "default": 100,
+        "minimum": 0
+      },
+      {
+        "key": "autoRefreshOnAgentIdle",
+        "title": "Agent 回到空闲时自动刷新",
+        "description": "仅在 CodeBuddy agent 回到空闲且距上次刷新超过 120 秒时自动刷新",
+        "type": "boolean",
+        "default": true
+      }
+    ]
+  }
+}
