@@ -61,6 +61,7 @@ test('renders loading state with refreshing spinner and disabled button', async 
 
   assert.ok(view.find({ label: '正在获取 CodeBuddy 积分' }))
   assert.ok(view.find({ text: '刷新中…' })?.disabled)
+  assert.ok(view.find({ text: '正在查询今日签到状态…' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.refusals, [])
 })
@@ -90,22 +91,27 @@ test('clicking 立即刷新 requests fresh data and renders it', async () => {
   let refreshCalls = 0
   const host = mockHost({
     requests: {
-      'credits.get': () => viewState({ data: sampleData(7116.25) }),
+      'credits.get': () => viewState({
+        data: sampleData(7116.25),
+        checkIn: { tone: 'neutral', message: '今日尚未签到。自动签到已关闭' }
+      }),
       'credits.refresh': () => {
         refreshCalls++
         refreshed = true
-        return viewState({ data: sampleData(8000) })
+        return viewState({ data: sampleData(8000), checkIn: { tone: 'success', message: '今日已签到' } })
       }
     }
   })
   const view = await mount(panel, { host })
   mounted = view
   assert.ok(view.find({ text: '7,116' }))
+  assert.ok(view.find({ text: '今日尚未签到。自动签到已关闭' }))
 
   await view.press({ text: '立即刷新' })
   assert.ok(refreshed)
   assert.equal(refreshCalls, 1)
   assert.ok(view.find({ text: '8,000' }))
+  assert.ok(view.find({ text: '今日已签到' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.refusals, [])
 })

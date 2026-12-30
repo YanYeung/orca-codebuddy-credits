@@ -297,7 +297,7 @@ async function checkInToday(
   auth: AuthCredentials,
   signal: AbortSignal,
   canClaim: () => Promise<boolean>
-): Promise<{ credit: number | null } | CheckInView> {
+): Promise<{ credit: number | null } | CheckInView | 'not_checked'> {
   const checkInSignal = AbortSignal.any([signal, AbortSignal.timeout(CHECK_IN_TIMEOUT_MS)])
   const failure = (message: string): CheckInView => ({ tone: 'warning', message })
   try {
@@ -309,7 +309,8 @@ async function checkInToday(
     if (fields.active === false) return { tone: 'neutral', message: '当前账号的签到活动未开放' }
     if (fields.today_checked_in === true || fields.today_checked_in === 1) return { credit: null }
     if (fields.today_checked_in !== false && fields.today_checked_in !== 0) return failure('签到状态无法确认')
-    if (!(await canClaim()) || checkInSignal.aborted) return failure('签到请求已停止')
+    if (!(await canClaim())) return 'not_checked'
+    if (checkInSignal.aborted) return failure('签到请求已停止')
 
     const claim = await requestBilling(auth, 'daily-checkin', checkInSignal)
     if (claim.status === 429) return failure('签到请求处理中或受限，请稍后刷新确认')
@@ -419,16 +420,20 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   const updateCheckIn = async (auth: AuthCredentials): Promise<CheckInView> => {
     if (auth.enterprise) return { tone: 'neutral', message: '每日签到仅适用于个人账号' }
-    if (!CHECK_IN_ORIGINS.has(auth.checkInOrigin)) return { tone: 'warning', message: '该登录域名不支持自动签到' }
+    if (!CHECK_IN_ORIGINS.has(auth.checkInOrigin)) return { tone: 'warning', message: '该登录域名不支持查询签到状态' }
     const account = auth.checkInOrigin + '/' + auth.uid
     const now = deps.now()
     const day = new Date(now).toDateString()
     if (lastCheckIn?.account !== account || lastCheckIn.day !== day) {
-      if (!isCheckInDue(now)) return pendingCheckIn(now)
       const result = await checkInToday(auth, controller.signal, async () => {
+        if (!checkInEnabled || closed || !isCheckInDue(deps.now())) return false
         const enabled = await orca.settings.get(CHECK_IN_SETTING)
         return enabled === true && checkInEnabled && !closed && isCheckInDue(deps.now())
       })
+      if (result === 'not_checked') {
+        const detail = checkInEnabled ? pendingCheckIn(deps.now()).message : '自动签到已关闭'
+        return { tone: 'neutral', message: '今日尚未签到。' + detail }
+      }
       if ('message' in result) return result
       const record = { account, day, credit: result.credit }
       lastCheckIn = record
@@ -456,7 +461,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       try {
         const auth = await readCredentials(orca)
         if (closed) return state
-        if (checkInEnabled) checkIn = await updateCheckIn(auth)
+        checkIn = await updateCheckIn(auth)
         if (closed) return state
         const data = await fetchCredits(auth, controller.signal)
         if (closed) return state
@@ -481,7 +486,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       } finally {
         inFlight = null
         if (!closed) {
-          state = { ...state, refreshing: false, checkIn: checkInEnabled ? checkIn : null }
+          state = { ...state, refreshing: false, checkIn }
           publish()
         }
       }
@@ -527,7 +532,15 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     await refresh()
   }
 
-  disposables.push(orca.panels.handle('credits.get', async () => await initialDone.then(() => ({ ...state }))))
+  disposables.push(orca.panels.handle('credits.get', async () => {
+    await initialDone
+    const now = deps.now()
+    if (lastRefreshAt !== null && (now - lastRefreshAt >= AUTO_REFRESH_COOLDOWN_MS ||
+        new Date(now).toDateString() !== new Date(lastRefreshAt).toDateString())) {
+      return refresh()
+    }
+    return { ...state }
+  }))
   disposables.push(orca.panels.handle('credits.refresh', async () => await refresh()))
   disposables.push(
     orca.commands.register(REFRESH_COMMAND_ID, async () => {
@@ -544,14 +557,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
           if (closed) return
           checkInEnabled = enabled === true
           scheduleDailyCheckIn()
-          if (checkInEnabled) {
-            void (inFlight ?? Promise.resolve()).then(() => {
-              if (checkInEnabled) return refresh()
-            })
-          } else {
-            state = { ...state, checkIn: null }
-            publish()
-          }
+          void (inFlight ?? Promise.resolve()).then(() => refresh())
         }).catch(() => undefined)
         return
       }
