@@ -1,7 +1,7 @@
 // 面板 <-> Worker 共享协议与纯数据结构。严禁在此出现 accessToken / refreshToken 字段。
 export type CreditsErrorKind = 'not_signed_in' | 'auth_expired' | 'network_error' | 'api_error'
 
-export interface ResourcePackItem {
+export type ResourcePackItem = {
   /** 仅用于列表 key 的稳定标识（由名称与时间拼成，不含敏感信息） */
   key: string
   name: string
@@ -13,7 +13,7 @@ export interface ResourcePackItem {
   cycleEndTime: string | null
 }
 
-export interface CreditsData {
+export type CreditsData = {
   nickname: string
   totalRemain: number
   totalCapacity: number
@@ -37,9 +37,12 @@ export interface CreditsViewState {
   refreshing: boolean
   lastRefreshAt: number | null
   thresholds: { low: number; critical: number }
+  checkIn: { tone: 'neutral' | 'success' | 'warning'; message: string } | null
 }
 
 export const CREDITS_STORAGE_KEY = 'credits.lastGood.v1'
+export const CHECK_IN_STORAGE_KEY = 'credits.lastCheckIn.v1'
+export const CHECK_IN_SCHEDULE_KEY = 'credits.checkInSchedule.v1'
 export const AUTO_REFRESH_COOLDOWN_MS = 120_000
 
 export const DEFAULT_VIEW_STATE: CreditsViewState = {
@@ -47,7 +50,8 @@ export const DEFAULT_VIEW_STATE: CreditsViewState = {
   error: null,
   refreshing: false,
   lastRefreshAt: null,
-  thresholds: { low: 500, critical: 100 }
+  thresholds: { low: 500, critical: 100 },
+  checkIn: null
 }
 
 export {}
